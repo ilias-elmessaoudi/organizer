@@ -407,6 +407,14 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
   .suche { flex: 0 1 140px; width: auto; min-width: 0; padding: 0 8px; }
   .glocke { flex: none; }
 }
+/* Handy: Suchfeld bekommt eine eigene volle Zeile unter dem Titel (vorher auf ~60 px gequetscht, „Suc…“) */
+@media (max-width: 520px) {
+  .kopf { flex-wrap: wrap; row-gap: 10px; }
+  .kopf .links { max-width: calc(100% - 64px); flex: 1 1 auto; }
+  .kopf .rechts { display: contents; }
+  .glocke { order: 1; margin-left: auto; }
+  .suche { order: 2; flex: 1 1 100%; height: 40px; padding: 0 12px; }
+}
 
 /* ===== Meldung mit Knopf, "Nicht als Termin", Klausur-Karte, Mehr-Blatt ===== */
 .hinweis { max-width: calc(100% - 28px); text-align: center; }
