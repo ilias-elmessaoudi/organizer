@@ -8,6 +8,8 @@
 //   plan-check-JJJJ-MM-TT Wochen-Check (Montag der Woche)
 //   plan-cache          die nächsten 14 Tage fertig ausgerechnet – daraus liest Phoenix
 
+import { PRUEFUNG } from './lernplan.js';
+
 let A; // { zst, speichern, hinweis, $, esc, zeichnen }
 export function wochenplanEinrichten(api) { A = api; }
 
@@ -216,9 +218,9 @@ function standardTag(d) {
 const anpassungsSchluessel = (d) => { const t = tagArt(d); return `${t.art === 'wochenende' ? 'wochenende' : t.art}-${d.getDay()}`; };
 
 // Lernblöcke vor Klassenarbeiten: an den drei Tagen davor je 45 Minuten
-const PRUEFUNG = /klassenarbeit|klausur|\btest\b|prüfung|lzk|lernzielkontrolle|arbeit schreiben/i;
+// (Lernaufgaben aus dem Lernplan tragen das Feld "klausur" und zählen nicht selbst als Prüfung)
 function pruefungen() {
-  return [...A.zst.eintraege.values()].filter((e) => (e.typ === 'termin' || e.typ === 'aufgabe') && e.status !== 'erledigt' && PRUEFUNG.test(e.titel || '') && (e.beginn || e.faellig));
+  return [...A.zst.eintraege.values()].filter((e) => (e.typ === 'termin' || e.typ === 'aufgabe') && !e.klausur && e.status !== 'erledigt' && PRUEFUNG.test(e.titel || '') && (e.beginn || e.faellig));
 }
 
 // Plan eines Tages: Tagesänderung > dauerhafte Änderung > Standard; dazu Lernblöcke
@@ -256,6 +258,8 @@ function einschieben(bloecke, neu) {
 /* ================= Ansicht: Wochenplan ================= */
 
 const zst2 = { tag: null, woche: null }; // gewählter Tag / Montag der gezeigten Woche
+// Nach Mitternacht (oder wenn die App lange im Hintergrund war): gemerkte Tage vergessen, damit "heute" wieder stimmt
+export function tagWechsel() { zst2.tag = null; zst2.woche = null; trainingsTag = null; }
 
 function status(d, id) { return holen('plan-tag-' + iso(d))?.status?.[id] || null; }
 
@@ -672,7 +676,7 @@ export function trainingVerdrahten(ziel) {
     const t = eintrag('plan-tag-' + iso(d), 'tag', { datum: iso(d) });
     t.uebungen ||= {}; t.uebungen[einheit] ||= {};
     (t.uebungen[einheit][f.dataset.wdh] ||= {}).wdh = f.value.trim();
-    await A.speichern(t);
+    await A.speichern(t, { still: true }); // ohne Neuzeichnen, damit die Tastatur beim nächsten Feld offen bleibt
   };
 }
 
@@ -721,7 +725,7 @@ export function planTage(n) {
 
 let cacheZeit = 0;
 export function cacheAktualisieren() {
-  if (!A.zst.uid) return;
+  if (!A.zst.uid || !A.zst.geladen) return; // erst nach dem ersten Abgleich, sonst gäbe es veraltete Werte
   clearTimeout(cacheZeit);
   cacheZeit = setTimeout(async () => {
     const heute = new Date(); heute.setHours(0, 0, 0, 0);

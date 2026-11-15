@@ -38,8 +38,8 @@ input, textarea, select { font: inherit; color: inherit; }
 svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .hud-text { font-family: var(--hud); text-transform: uppercase; letter-spacing: .28em; }
 
-.app { display: flex; min-height: 100vh; }
-.seitenleiste { width: 222px; flex: none; background: linear-gradient(180deg, rgba(14, 9, 28, .92), rgba(7, 5, 14, .92)); border-right: 1px solid var(--rand); padding: calc(var(--oben) + 18px) 12px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; }
+.app { display: flex; min-height: 100vh; min-height: 100dvh; }
+.seitenleiste { width: 222px; flex: none; background: linear-gradient(180deg, rgba(14, 9, 28, .92), rgba(7, 5, 14, .92)); border-right: 1px solid var(--rand); padding: calc(var(--oben) + 18px) 12px 18px; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; height: 100dvh; }
 .marke { display: flex; align-items: center; gap: 10px; padding: 0 8px 22px; }
 .marke b { font-family: var(--hud); letter-spacing: .32em; font-size: 13px; font-weight: 600; color: var(--akzent); text-shadow: var(--glimmen); }
 .logo { width: 30px; height: 30px; border-radius: 50%; border: 1.5px solid var(--akzent); display: grid; place-items: center; box-shadow: var(--glimmen), inset 0 0 10px rgba(164, 107, 255, .4); }
@@ -117,7 +117,7 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
 /* Kommando-Ansicht: Galaxie in der Mitte */
 .kommando { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(380px, 1.7fr) minmax(250px, 1fr); gap: 16px; align-items: start; }
 .kommando > .spalte { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.galaxie-feld { position: relative; padding: 0; overflow: hidden; height: min(72vh, 680px); min-height: 420px; }
+.galaxie-feld { position: relative; padding: 0; overflow: hidden; height: min(72vh, 680px); height: min(72dvh, 680px); min-height: 420px; }
 .galaxie-feld canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .galaxie-kopf { position: absolute; left: 14px; right: 14px; top: 12px; display: flex; justify-content: space-between; pointer-events: none; font-family: var(--hud); text-transform: uppercase; letter-spacing: .28em; font-size: 10px; color: var(--akzent); }
 .galaxie-kopf small { color: var(--text-2); letter-spacing: .14em; }
@@ -127,7 +127,7 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
 .legende { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-2); font-family: var(--hud); letter-spacing: .1em; text-transform: uppercase; pointer-events: none; }
 .legende span { display: flex; align-items: center; gap: 6px; }
 .legende i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.galaxie-gross .galaxie-feld { height: calc(100vh - 230px); min-height: 480px; }
+.galaxie-gross .galaxie-feld { height: calc(100vh - 230px); height: calc(100dvh - 230px); min-height: 480px; }
 
 .abschnitt { margin: 22px 0 10px; display: flex; align-items: baseline; gap: 10px; font-family: var(--hud); text-transform: uppercase; letter-spacing: .24em; font-size: 12px; color: var(--akzent); }
 .abschnitt h2 { margin: 0; font-size: 12px; font-weight: 600; }
@@ -309,11 +309,36 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
   .kopf .rechts .status, .uhr-gross { display: none; }
   .suche { width: 140px; }
   .kommando { grid-template-columns: 1fr; }
-  .galaxie-feld { height: 62vh; min-height: 360px; }
+  .galaxie-feld { height: 62vh; height: 62dvh; min-height: 360px; }
+  .kommando .mitte-spalte { order: 5; }                 /* Galaxie am Handy ans Ende, Termine und Aufgaben zuerst */
+  .kommando .galaxie-feld canvas { touch-action: pan-y; } /* senkrechtes Wischen scrollt die Seite */
   .legende { display: none; }
-  #neu-datum { max-width: 112px; }
-  .tabs { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: rgba(9, 6, 18, .95); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); border-top: 1px solid var(--rand); padding: 6px 0 calc(var(--unten) + 6px); justify-content: space-around; }
-  .tabs button { display: flex; flex-direction: column; align-items: center; gap: 2px; font-family: var(--hud); text-transform: uppercase; letter-spacing: .1em; font-size: 9.5px; color: var(--text-2); min-width: 0; flex: 1; letter-spacing: .04em; font-size: 8.5px; }
+  /* Schnelleingabe: Datum in eigener Zeile */
+  .schnell-zeile { flex-wrap: wrap; }
+  #neu-datum { order: 10; flex: 1 0 100%; max-width: none; }
+  .tabs { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; background: rgba(9, 6, 18, .98); border-top: 1px solid var(--rand); padding: 4px 0 calc(var(--unten) + 4px); justify-content: space-around; }
+  .tabs button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 49px; font-family: var(--hud); text-transform: uppercase; color: var(--text-2); min-width: 0; flex: 1; letter-spacing: .04em; font-size: 10px; }
+  /* Leichter am Handy: kein Unschärfe-Hintergrund, keine Scanlines, keine Leuchtfilter */
+  body::after { display: none; }
+  .panel { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(20, 13, 38, .94); }
+  .panel::before, .panel::after, .phoenix svg, .erkannt-ic svg, .tabs button.an svg { filter: none; }
+  .blatt-hinter { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .blatt-box { overscroll-behavior: contain; }
+  /* Eingaben mindestens 16px, sonst zoomt iOS beim Antippen hinein */
+  input, select, textarea { font-size: 16px !important; }
+  /* Tippflächen mindestens 44 px (die sichtbare Größe bleibt, die Fläche ist unsichtbar größer) */
+  .haken, .uebung .kreis { position: relative; }
+  .haken::before, .uebung .kreis::before { content: ""; position: absolute; inset: -14px; }
+  .glocke, .mikro, .hinzu, .plan-woche button, .b-mehr { width: 44px; height: 44px; }
+  .plan-woche button.klein { width: auto; }
+  .mikro-einst { width: 44px; height: 44px; }
+  .haken-knoepfe { gap: 8px; }
+  .haken-knoepfe button { width: 44px; height: 44px; }
+  .b-weg { width: 44px; height: 44px; }
+  .b-zeile button { width: 44px; height: 44px; }
+  .filter button, .art-wahl button, .bereiche button, .wochenart button { min-height: 40px; }
+  .btn, .b-knopf { min-height: 44px; }
+  .blatt-kopf button { min-height: 44px; padding: 0 6px; }
   .plan-raster { grid-template-columns: 1fr; }
   .woche-gitter { display: none; }
   .tag-wahl button { min-width: 0; }
@@ -321,7 +346,7 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
   .plan-stat { margin-left: 0; width: 100%; justify-content: space-between; }
   .plan-stat span { align-items: flex-start; }
   .uebung { flex-wrap: wrap; }
-  .uebung .wdh { width: 100%; margin-left: 37px; }
+  .uebung .wdh { width: calc(100% - 37px); margin-left: 37px; }
   .check-karte { flex-direction: column; align-items: stretch; }
   .tabs button svg { width: 22px; height: 22px; }
   .tabs button.an { color: var(--akzent); }
@@ -381,6 +406,23 @@ svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width:
   .kopf .links { flex: none; max-width: 62%; }
   .suche { flex: 0 1 140px; width: auto; min-width: 0; padding: 0 8px; }
   .glocke { flex: none; }
-}@media (max-width: 420px) {
-  .tabs button { font-size: 9.5px; letter-spacing: .03em; }
 }
+
+/* ===== Meldung mit Knopf, "Nicht als Termin", Klausur-Karte, Mehr-Blatt ===== */
+.hinweis { max-width: calc(100% - 28px); text-align: center; }
+.hinweis-knopf { margin-left: 8px; padding: 6px 12px; border: 1px solid var(--akzent); border-radius: 999px; color: var(--akzent); font-family: var(--hud); text-transform: uppercase; letter-spacing: .1em; font-size: 11px; min-height: 32px; }
+.chip-nicht { margin-left: auto; padding: 4px 10px; border: 1px solid var(--rand-hell); border-radius: 999px; font-size: 12px; color: var(--text-2); min-height: 32px; }
+.erkannt .als + .chip-nicht { margin-left: 0; }
+.klausur { margin-bottom: 0; border-color: var(--volleyball); }
+.klausur-kopf { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.klausur-kopf b { font-size: 14.5px; }
+.klausur-kopf small { color: var(--text-2); font-size: 12px; white-space: nowrap; }
+.klausur-balken { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .08); overflow: hidden; margin-bottom: 6px; }
+.klausur-balken i { display: block; height: 100%; background: linear-gradient(90deg, var(--gut), var(--akzent)); border-radius: 4px; }
+.klausur small { color: var(--text-2); font-size: 12px; }
+.mehr { display: flex; flex-direction: column; gap: 6px; }
+.mehr-eintrag { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 52px; padding: 0 14px; border: 1px solid var(--rand); border-radius: 6px; background: var(--flaeche); font-size: 15px; text-align: left; }
+.mehr-eintrag.an { border-color: var(--akzent); background: var(--akzent-hell); }
+.mehr-eintrag svg { color: var(--akzent); }
+.konto-punkt { width: 8px; height: 8px; border-radius: 50%; background: var(--gut); box-shadow: 0 0 8px var(--gut); flex: none; }
+.konto-punkt.aus { background: var(--volleyball); box-shadow: 0 0 8px var(--volleyball); }

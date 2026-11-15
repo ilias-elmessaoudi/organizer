@@ -19,11 +19,12 @@ export function galaxie(canvas, { farben, namen, beiKlick }) {
   let knoten = [], kanten = [], hubs = [];
   let gierung = 0, neigung = -.28, zoom = 1, ziehen = null, tempo = .0016, hover = null, auswahl = null, sichtbar = true;
   let W = 0, H = 0, dpr = 1;
+  const handy = matchMedia('(max-width: 820px)');
 
-  // Sternenhimmel und Milchstraßen-Band (einmal erzeugt)
+  // Sternenhimmel und Milchstraßen-Band (einmal erzeugt; am Handy weniger Teilchen)
   const r0 = zufall(.4242);
-  const sterne = Array.from({ length: 420 }, () => { const u = r0() * 2 - 1, t = r0() * Math.PI * 2, s = Math.sqrt(1 - u * u); return { p: [s * Math.cos(t) * 6, u * 6, s * Math.sin(t) * 6], g: r0() * 1.2 + .2, h: r0() }; });
-  const band = Array.from({ length: 1400 }, () => {
+  const sterne = Array.from({ length: handy.matches ? 260 : 420 }, () => { const u = r0() * 2 - 1, t = r0() * Math.PI * 2, s = Math.sqrt(1 - u * u); return { p: [s * Math.cos(t) * 6, u * 6, s * Math.sin(t) * 6], g: r0() * 1.2 + .2, h: r0() }; });
+  const band = Array.from({ length: handy.matches ? 800 : 1400 }, () => {
     const arm = Math.floor(r0() * 2), d = Math.pow(r0(), .7) * 1.55 + 1.12, w = d * 2.2 + arm * Math.PI + (r0() - .5) * .5;
     // Spiralscheibe, um 53° gekippt, damit man sie schräg von oben sieht
     const x = Math.cos(w) * d, y = (r0() - .5) * .16 * (3 - d), z = Math.sin(w) * d, k = Math.cos(.92), s = Math.sin(.92);
@@ -212,12 +213,16 @@ export function galaxie(canvas, { farben, namen, beiKlick }) {
     }
   }
 
-  let raf, letzte = performance.now();
+  let raf, letzte = performance.now(), letztesBild = 0;
   function schleife(t) {
     const dt = Math.min(50, t - letzte); letzte = t;
     if (!ziehen && !hover) gierung += tempo * dt / 16;
-    // Ein Fehler in einem Bild darf die Animation nie dauerhaft anhalten
-    try { malen(t); } catch (f) { console.error(f); }
+    // Am Handy höchstens ~30 Bilder pro Sekunde (spart Akku); die Drehung läuft trotzdem gleich schnell
+    if (!handy.matches || t - letztesBild >= 30) {
+      letztesBild = t;
+      // Ein Fehler in einem Bild darf die Animation nie dauerhaft anhalten
+      try { malen(t); } catch (f) { console.error(f); }
+    }
     raf = sichtbar ? requestAnimationFrame(schleife) : 0;
   }
 

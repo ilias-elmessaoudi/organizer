@@ -129,7 +129,7 @@ async function planSpeichern(arten = einst()) {
 
 let warte = 0;
 export function erinnerungenAktualisieren() {
-  if (!A?.zst.uid) return;
+  if (!A?.zst.uid || !A.zst.geladen) return; // erst nach dem ersten Abgleich
   clearTimeout(warte);
   warte = setTimeout(() => planSpeichern().catch((f) => console.warn('Erinnerungen', f)), 2500);
 }

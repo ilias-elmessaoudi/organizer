@@ -39,32 +39,37 @@ export function zeitErkennen(text, jetzt = new Date()) {
   weg(/\b(jede woche|wöchentlich|woechentlich|einmal (?:in der|pro) woche)\b/i, () => { wdh = { ...(wdh || {}), freq: 'woche', intervall: 1, ...(wdh?.tage ? {} : {}) }; });
   weg(/\b(jeden monat|monatlich|einmal im monat)\b/i, () => { wdh = { ...(wdh || {}), freq: 'monat', intervall: 1 }; });
   weg(/\b(jedes jahr|jährlich|jaehrlich)\b/i, () => { wdh = { ...(wdh || {}), freq: 'jahr', intervall: 1 }; });
+  // "bis 15.12." allein ist eine Frist, keine Serie: das Datum wird später zum Fälligkeitstag
+  let nurBis = null;
+  if (wdh && !wdh.freq && wdh.bis) { nurBis = wdh.bis; wdh = null; }
   if (wdh && !wdh.freq) wdh.freq = 'woche';
   if (wdh && wdh.freq && !wdh.intervall) wdh.intervall = 1;
-  if (wdh?.bis && !wdh.freq) wdh = null;
 
   // ── Zahlendatum zuerst (sonst wird "3.11." als 3:11 Uhr gelesen) ──
   const heute = new Date(jetzt); heute.setHours(0, 0, 0, 0);
   weg(/\b(?:am\s+)?(\d{1,2})\.(\d{1,2})\.(\d{2,4})?(?!\d)/i, (_m, d, mo, j) => { if (datum) return false; datum = baueTag(+d, +mo - 1, j, jetzt); });
 
   // ── Uhrzeit ───────────────────────────────────────────────────
+  // Eine Zahl vor Einheit/Währung ("um 5 Euro", "ab 3 Stück") ist keine Uhrzeit
+  const EINHEIT = /^\s*(?:€|%|euro\b|eur\b|dollar|stück|stk\b|prozent|mal\b|x\b|personen|leute|kg\b|gramm|km\b|meter|min\b|minuten|stunden|std\b|sekunden|tage\b|tagen|wochen|monate|monaten|jahre|jahren|seiten|punkte|punkten|follower|abonnenten|views|clips|videos|tickets|fragen|aufgaben|schritte|versuche)/i;
+  const keineZahlzeit = (m, off, str) => !/uhr/i.test(m) && EINHEIT.test(str.slice(off + m.length));
   weg(/\b(morgens|früh|vormittags|mittags|nachmittags|abends|nachts)\b/i, (m) => { tagesteil = m.toLowerCase(); });
   weg(/\bhalb\s+(\d{1,2}|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)(?:\s*uhr)?\b/i, (_m, h) => { stunde = (zahl(h.toLowerCase()) + 23) % 24; minute = 30; });
   weg(/\bviertel\s+nach\s+(\d{1,2}|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b/i, (_m, h) => { stunde = zahl(h.toLowerCase()); minute = 15; });
   weg(/\bviertel\s+vor\s+(\d{1,2}|ein|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b/i, (_m, h) => { stunde = (zahl(h.toLowerCase()) + 23) % 24; minute = 45; });
   weg(/\b(?:um\s+|ab\s+|gegen\s+)?([01]?\d|2[0-3]):([0-5]\d)\s*(?:uhr|h)?\b/i, (_m, h, mi) => { if (stunde !== null) return false; stunde = +h; minute = +mi; });
   weg(/\b(?:um\s+|ab\s+|gegen\s+)?([01]?\d|2[0-3])\.([0-5]\d)\s*uhr\b/i, (_m, h, mi) => { if (stunde !== null) return false; stunde = +h; minute = +mi; });
-  weg(/\b(?:um|ab|gegen)\s+([01]?\d|2[0-3])(?:\s*uhr)?\b(?!\.\d)/i, (_m, h) => { if (stunde !== null) return false; stunde = +h; minute = 0; });
+  weg(/\b(?:um|ab|gegen)\s+([01]?\d|2[0-3])(?:\s*uhr)?\b(?!\.\d)/i, (_m, h, off, str) => { if (stunde !== null || keineZahlzeit(_m, off, str)) return false; stunde = +h; minute = 0; });
   weg(/\b([01]?\d|2[0-3])\s*uhr\b/i, (_m, h) => { if (stunde !== null) return false; stunde = +h; minute = 0; });
   // "abends 7": nackte kleine Zahl, wenn ein Tagesteil genannt ist
-  if (stunde === null && tagesteil) weg(/(?:^|\s)([1-9]|1[0-2])(?=\s|$)/, (_m, h) => { stunde = +h; minute = 0; });
+  if (stunde === null && tagesteil) weg(/(?:^|\s)([1-9]|1[0-2])(?=\s|$)/, (_m, h, off, str) => { if (keineZahlzeit(_m, off, str)) return false; stunde = +h; minute = 0; });
   if (stunde !== null && stunde <= 12 && tagesteil &&/nachmittags|abends|nachts/.test(tagesteil) && stunde < 12) stunde += 12;
   if (stunde === null && tagesteil) stunde = { morgens: 8, früh: 8, vormittags: 10, mittags: 12, nachmittags: 15, abends: 19, nachts: 22 }[tagesteil];
 
   // ── Datum ─────────────────────────────────────────────────────
   const plusTage = (n) => { const d = new Date(heute); d.setDate(d.getDate() + n); return d; };
   weg(/\b(?:am\s+)?(\d{1,2})\.?\s+(januar|jan|februar|feb|märz|maerz|mär|april|apr|mai|juni|jun|juli|jul|august|aug|september|sept|sep|oktober|okt|november|nov|dezember|dez)\.?(?:\s+(\d{4}))?\b/i, (_m, d, mo, j) => { if (datum) return false; datum = baueTag(+d, MONATE[mo.toLowerCase()], j, jetzt); });
-  weg(/\bübermorgen\b/i, () => { if (datum) return false; datum = plusTage(2); });
+  weg(/(?<![a-zäöüß])übermorgen\b/i, () => { if (datum) return false; datum = plusTage(2); });
   weg(/\bmorgen\b(?!s)/i, () => { if (datum) return false; datum = plusTage(1); });
   weg(/\bheute\b/i, () => { if (datum) return false; datum = plusTage(0); });
   weg(/\bin\s+(\d+|einem|einer|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn)\s+(tag|tagen|woche|wochen|monat|monaten)\b/i, (_m, n, e) => {
@@ -82,6 +87,7 @@ export function zeitErkennen(text, jetzt = new Date()) {
     datum = plusTage(diff);
   });
 
+  if (!datum && nurBis) datum = new Date(nurBis);
   // Serie ohne Datum: erster Termin ab jetzt
   if (wdh && !datum) datum = naechsterTag(wdh, heute, stunde, minute, jetzt);
   else if (wdh?.freq === 'woche' && !wdh.tage && datum) wdh.tage = [datum.getDay()];
@@ -122,18 +128,29 @@ export function vorkommen(beginnIso, wdh, von, bis, max = 200) {
   const mit = (d) => { const x = new Date(d); x.setHours(start.getHours(), start.getMinutes(), 0, 0); return x; };
   if (wdh.freq === 'woche') {
     const tage = wdh.tage?.length ? wdh.tage : [start.getDay()];
-    const wocheStart = new Date(start); wocheStart.setHours(0, 0, 0, 0); wocheStart.setDate(wocheStart.getDate() - ((wocheStart.getDay() + 6) % 7));
-    for (let d = new Date(Math.max(start.getTime() - 864e5 * 7, wocheStart.getTime())); d < ende && liste.length < max; d.setDate(d.getDate() + 1)) {
-      const wochen = Math.floor((d - wocheStart) / (7 * 864e5));
+    // Wochen über Kalendertage zählen (nicht über Millisekunden), sonst kippt "alle 2 Wochen" bei der Zeitumstellung
+    const tagNr = (d) => Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5);
+    const montagNr = tagNr(start) - ((start.getDay() + 6) % 7);
+    const ab = new Date(Math.max(start.getTime(), von.getTime())); ab.setHours(0, 0, 0, 0);
+    for (let d = ab; d < ende && liste.length < max; d.setDate(d.getDate() + 1)) {
+      const wochen = Math.floor((tagNr(d) - montagNr) / 7);
       const x = mit(d);
       if (tage.includes(d.getDay()) && wochen % n === 0 && x >= start && x >= von && x < ende) liste.push(x);
     }
   } else {
-    for (let i = 0, x = new Date(start); x < ende && liste.length < max && i < 5000; i++) {
-      if (x >= von) liste.push(new Date(x));
-      if (wdh.freq === 'tag') x.setDate(x.getDate() + n);
-      else if (wdh.freq === 'monat') x.setMonth(x.getMonth() + n);
-      else x.setFullYear(x.getFullYear() + n);
+    // Jedes Vorkommen direkt aus dem Start berechnen (nicht aufsummieren): 31. Januar -> 28. Februar -> 31. März
+    const monate = wdh.freq === 'monat' ? n : 12 * n;
+    const tag = wdh.freq === 'tag';
+    const ab = tag ? Math.floor((von - start) / (864e5 * n)) : Math.floor(((von.getFullYear() - start.getFullYear()) * 12 + von.getMonth() - start.getMonth()) / monate);
+    for (let i = Math.max(0, ab - 1), ende2 = Math.max(0, ab - 1) + 5000; i < ende2 && liste.length < max; i++) {
+      let x;
+      if (tag) { x = new Date(start); x.setDate(start.getDate() + i * n); }
+      else {
+        x = new Date(start.getFullYear(), start.getMonth() + i * monate, 1, start.getHours(), start.getMinutes());
+        x.setDate(Math.min(start.getDate(), new Date(x.getFullYear(), x.getMonth() + 1, 0).getDate()));
+      }
+      if (x >= ende) break;
+      if (x >= von) liste.push(x);
     }
   }
   return liste;

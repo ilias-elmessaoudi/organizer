@@ -3,10 +3,11 @@
 
 import { galaxie } from './galaxie.js';
 import { diktatEinrichten, diktatEinstellungen } from './diktat.js';
-import { wochenplanEinrichten, planAnsicht, planVerdrahten, trainingAnsicht, trainingVerdrahten, heutePanel, wochenCheck, cacheAktualisieren, planTage } from './wochenplan.js';
+import { wochenplanEinrichten, planAnsicht, planVerdrahten, trainingAnsicht, trainingVerdrahten, heutePanel, wochenCheck, cacheAktualisieren, planTage, tagWechsel } from './wochenplan.js';
 import { mitteilungenEinrichten, mitteilungenEinstellungen, erinnerungenAktualisieren } from './mitteilungen.js';
 import { berichtEinrichten, berichtAnsicht, berichtVerdrahten, berichtHinweis } from './berichtsheft.js';
 import { zeitErkennen, vorkommen, wiederholungText } from './zeitparser.js';
+import { istPruefung, klausurFach, tageBis, neueLernaufgaben, verschobeneLernaufgaben } from './lernplan.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s = '') => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -29,6 +30,7 @@ const I = {
   training: '<svg viewBox="0 0 24 24"><path d="M3 10v4M6 7.5v9M18 7.5v9M21 10v4M6 12h12"/></svg>',
   bericht: '<svg viewBox="0 0 24 24"><path d="M6 3.5h11a1.5 1.5 0 0 1 1.5 1.5v15a.5.5 0 0 1-.5.5H6.5a2 2 0 0 1 0-4H18.500M5 18.500V5a1.5 1.5 0 0 1 1-1.500M9 8h6M9 11.500h4"/></svg>',
   logo: '<svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h9M5 17h6"/><circle cx="18" cy="16" r="3"/></svg>',
+  mehr: '<svg viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor"/></svg>',
 };
 
 const BEREICHE = {
@@ -63,6 +65,8 @@ const zst = {
   neuTyp: 'idee',
   eintraege: new Map(), // id -> eintrag
   uid: null,
+  email: '',
+  geladen: false, // erster Abgleich mit der Cloud ist durch
 };
 let client = null;
 
@@ -71,8 +75,15 @@ const cacheSichern = () => { try { localStorage.setItem('org.cache', JSON.string
 const warteschlange = () => { try { return JSON.parse(localStorage.getItem('org.offen') || '[]'); } catch { return []; } };
 const warteschlangeSetzen = (l) => localStorage.setItem('org.offen', JSON.stringify(l));
 
-function hinweis(t, ms = 2500) {
+// Kurze Meldung oben; optional mit Knopf (aktion = { text, fn })
+function hinweis(t, ms = 2500, aktion = null) {
   const h = $('#hinweis'); h.textContent = t; h.hidden = false;
+  if (aktion) {
+    const k = document.createElement('button');
+    k.className = 'hinweis-knopf'; k.textContent = aktion.text;
+    k.onclick = () => { h.hidden = true; clearTimeout(hinweis.t); aktion.fn(); };
+    h.append(' ', k);
+  }
   clearTimeout(hinweis.t); hinweis.t = setTimeout(() => (h.hidden = true), ms);
 }
 
@@ -93,23 +104,43 @@ function statusZeigen(text, unter, fehler = false) {
   $('#status-titel').textContent = text; $('#status-unter').textContent = unter;
   $('#status-unter').style.color = fehler ? 'var(--warn)' : '';
 }
-setInterval(() => { $('#uhr').textContent = new Date().toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); }, 1000);
-addEventListener('offline', () => statusZeigen('Offline Mode', 'Changes queued', true));
-addEventListener('online', () => statusZeigen('Phoenix Link Active', 'All Systems Nominal'));
+// Uhr (nur wenn sichtbar) und Tageswechsel/Minutentakt: Nach Mitternacht oder langer Pause stimmt "heute" wieder
+const uhrFormat = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
+let letzterTag = new Date().toDateString(), letzteMinute = new Date().getMinutes();
+function uhrZeigen() { const u = $('#uhr'); if (u.offsetParent) { const t = uhrFormat.format(new Date()); if (u.textContent !== t) u.textContent = t; } }
+function takt() {
+  if (document.hidden) return;
+  const jetzt = new Date(), k = jetzt.toDateString();
+  if (k !== letzterTag) { letzterTag = k; tagWechsel(); spaeterZeichnen(); }
+  else if (jetzt.getMinutes() !== letzteMinute && ['heute', 'plan', 'training'].includes(zst.ansicht)) spaeterZeichnen();
+  letzteMinute = jetzt.getMinutes();
+  uhrZeigen();
+}
+setInterval(takt, 10000); uhrZeigen();
+const netzAnzeige = () => { const b = document.querySelector('.galaxie-fuss b'); if (b) b.textContent = zst.uid && navigator.onLine ? 'ONLINE' : 'OFFLINE'; };
+addEventListener('offline', () => { statusZeigen('Offline-Modus', 'Änderungen warten', true); netzAnzeige(); });
+addEventListener('online', () => { statusZeigen('Phoenix verbunden', 'Alles in Ordnung'); netzAnzeige(); });
 
 function sitzung(s) {
   const vorher = zst.uid;
   zst.uid = s?.user?.id || null;
+  zst.email = s?.user?.email || '';
   $('#konto').className = 'konto' + (zst.uid ? '' : ' aus');
-  $('#konto').innerHTML = `<i></i>${zst.uid ? esc(s.user.email) : 'Nicht angemeldet'}`;
-  if (zst.uid && zst.uid !== vorher) { laden(); live(); }
-  if (!zst.uid) { zeichnen(); statusZeigen('Link Offline', 'Login required', true); }
-  else statusZeigen('Phoenix Link Active', navigator.onLine ? 'All Systems Nominal' : 'Offline · queued', !navigator.onLine);
+  $('#konto').innerHTML = `<i></i>${zst.uid ? esc(zst.email) : 'Nicht angemeldet'}`;
+  if (zst.uid && zst.uid !== vorher) { zst.geladen = false; laden(); live(); }
+  if (!zst.uid) { zeichnen(); statusZeigen('Nicht verbunden', 'Anmeldung nötig', true); }
+  else statusZeigen('Phoenix verbunden', navigator.onLine ? 'Alles in Ordnung' : 'Offline · Änderungen warten', !navigator.onLine);
 }
 
 async function laden() {
-  const { data, error } = await client.from('eintraege').select('id, daten, geaendert, geloescht').eq('art', ART);
-  if (error) { statusZeigen('Sync Error', error.message.slice(0, 40), true); return hinweis('Laden fehlgeschlagen: ' + error.message); }
+  // seitenweise holen (Supabase liefert sonst höchstens 1000 Zeilen)
+  const data = [];
+  for (let von = 0; ; von += 1000) {
+    const { data: teil, error } = await client.from('eintraege').select('id, daten, geaendert, geloescht').eq('art', ART).order('id').range(von, von + 999);
+    if (error) { statusZeigen('Sync-Fehler', error.message.slice(0, 40), true); return hinweis('Laden fehlgeschlagen: ' + error.message); }
+    data.push(...teil);
+    if (teil.length < 1000) break;
+  }
   const offen = new Set(warteschlange().map((e) => e.id));
   let anders = false;
   for (const z of data) {
@@ -119,7 +150,9 @@ async function laden() {
     else if (!lokal || lokal.geaendert !== z.geaendert) { zst.eintraege.set(z.id, { ...z.daten, id: z.id, geaendert: z.geaendert }); anders = true; }
   }
   // Nur neu zeichnen, wenn sich wirklich etwas geändert hat (sonst flog alle 30 s das Getippte raus)
+  const erst = !zst.geladen; zst.geladen = true;
   if (anders) { cacheSichern(); spaeterZeichnen(); }
+  else if (erst) { cacheAktualisieren(); erinnerungenAktualisieren(); }
   nachholen();
 }
 
@@ -129,8 +162,10 @@ function live() {
   kanal?.unsubscribe();
   kanal = client.channel('organizer')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'eintraege', filter: `art=eq.${ART}` }, (p) => {
-      const z = p.new || p.old;
+      // Bei DELETE ist p.new ein leeres Objekt, die ID steht in p.old
+      const z = p.eventType === 'DELETE' ? p.old : p.new;
       if (!z?.id) return;
+      if (warteschlange().some((o) => o.id === z.id)) return; // eigene ungesendete Änderung nicht überschreiben
       if (p.eventType === 'DELETE' || z.geloescht) { if (!zst.eintraege.has(z.id)) return; zst.eintraege.delete(z.id); }
       else {
         const lokal = zst.eintraege.get(z.id);
@@ -144,7 +179,7 @@ function live() {
 }
 // Ersatz, falls Live nicht durchkommt
 setInterval(() => { if (zst.uid && !document.hidden) laden(); }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && zst.uid) laden(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { takt(); if (zst.uid) laden(); } });
 addEventListener('online', () => nachholen());
 
 // Änderungen von außen erst zeichnen, wenn Ilias gerade nicht tippt oder zieht
@@ -157,33 +192,64 @@ function spaeterZeichnen() {
   zeichnen();
 }
 
-async function speichern(e) {
-  e.geaendert = Date.now();
-  zst.eintraege.set(e.id, e);
-  cacheSichern(); zeichnen();
-  warteschlangeSetzen([...warteschlange().filter((x) => x.id !== e.id), { id: e.id, geloescht: false }]);
+// Mehrere Einträge auf einmal sichern (ein Neuzeichnen, ein Cloud-Aufruf). still = ohne Neuzeichnen.
+async function sichern(liste, still = false) {
+  const jetzt = Date.now();
+  for (const e of liste) { e.geaendert = jetzt; zst.eintraege.set(e.id, e); }
+  const ids = new Set(liste.map((e) => e.id));
+  warteschlangeSetzen([...warteschlange().filter((x) => !ids.has(x.id)), ...liste.map((e) => ({ id: e.id, geloescht: false }))]);
+  cacheSichern();
+  if (!still) zeichnen();
   await nachholen();
+}
+async function speichern(e, opt = {}) {
+  const alt = zst.eintraege.get(e.id);
+  const folge = klausurFolgen(alt, e);
+  await sichern([e, ...folge], !!opt.still);
 }
 async function loeschen(id) {
-  zst.eintraege.delete(id);
+  const e = zst.eintraege.get(id);
+  const ids = [id];
+  // Klausur gelöscht: offene Lernaufgaben gehen mit, erledigte bleiben
+  if (e?.typ === 'termin') for (const x of zst.eintraege.values()) if (x.klausur === id && x.status !== 'erledigt') ids.push(x.id);
+  const zeit = Date.now();
+  for (const i of ids) zst.eintraege.delete(i);
+  warteschlangeSetzen([...warteschlange().filter((x) => !ids.includes(x.id)), ...ids.map((i) => ({ id: i, geloescht: true, zeit }))]);
   cacheSichern(); zeichnen();
-  warteschlangeSetzen([...warteschlange().filter((x) => x.id !== id), { id, geloescht: true, zeit: Date.now() }]);
   await nachholen();
 }
-async function nachholen() {
+// Immer nur ein Senden gleichzeitig, sonst könnte eine ältere Fassung nach einer neueren ankommen
+let sendet = null, nochmal = false;
+function nachholen() {
+  if (sendet) { nochmal = true; return sendet; }
+  sendet = (async () => { try { do { nochmal = false; await senden(); } while (nochmal); } finally { sendet = null; } })();
+  return sendet;
+}
+async function senden() {
   if (!zst.uid || !navigator.onLine) return;
   const offen = warteschlange();
   if (!offen.length) return;
+  const gesendet = new Map(); // id -> geaendert bzw. Löschzeit, so wie gerade verschickt
   const zeilen = offen.map((o) => {
-    if (o.geloescht) return { besitzer: zst.uid, art: ART, id: o.id, daten: null, geloescht: true, geaendert: o.zeit };
+    if (o.geloescht) { gesendet.set(o.id, o.zeit); return { besitzer: zst.uid, art: ART, id: o.id, daten: null, geloescht: true, geaendert: o.zeit }; }
     const e = zst.eintraege.get(o.id);
     if (!e) return null;
+    gesendet.set(o.id, e.geaendert);
     const { id, ...daten } = e;
     return { besitzer: zst.uid, art: ART, id, daten, geloescht: false, geaendert: e.geaendert };
   }).filter(Boolean);
-  const { error } = await client.from('eintraege').upsert(zeilen, { onConflict: 'besitzer,art,id' });
-  if (error) return hinweis('Speichern in der Cloud fehlgeschlagen – wird später erneut versucht.');
-  warteschlangeSetzen(warteschlange().filter((o) => !offen.some((x) => x.id === o.id)));
+  if (zeilen.length) {
+    const { error } = await client.from('eintraege').upsert(zeilen, { onConflict: 'besitzer,art,id' });
+    if (error) return hinweis('Speichern in der Cloud fehlgeschlagen – wird später erneut versucht.');
+  }
+  // Nur entfernen, was unverändert verschickt wurde; neuere Änderungen bleiben für den nächsten Durchgang in der Schlange
+  warteschlangeSetzen(warteschlange().filter((o) => {
+    if (!offen.some((x) => x.id === o.id)) return true;
+    if (o.geloescht) return gesendet.get(o.id) !== o.zeit;
+    const e = zst.eintraege.get(o.id);
+    return !!e && gesendet.get(o.id) !== e.geaendert;
+  }));
+  if (warteschlange().length) nochmal = true;
 }
 
 /* ================= Hilfen ================= */
@@ -200,17 +266,23 @@ const ueberfaellig = (e) => e.faellig && e.status !== 'erledigt' && new Date(e.f
 const istHeute = (iso) => iso && new Date(iso).toDateString() === new Date().toDateString();
 
 // Phoenix speichert Serien in Worten ("jeden Dienstag") – hier in eine Regel umwandeln
+const regelMerker = new Map();
 function regel(e) {
   if (!e.wiederholung) return null;
-  if (typeof e.wiederholung === 'string') return zeitErkennen(e.wiederholung, e.beginn ? new Date(e.beginn) : new Date()).wiederholung;
-  return e.wiederholung;
+  if (typeof e.wiederholung !== 'string') return e.wiederholung;
+  // Text-Serien von Phoenix nur einmal auswerten (nicht bei jedem Zeichnen und jeder Zeile neu)
+  const k = e.wiederholung + '|' + (e.beginn || new Date().toDateString());
+  if (!regelMerker.has(k)) { if (regelMerker.size > 300) regelMerker.clear(); regelMerker.set(k, zeitErkennen(e.wiederholung, e.beginn ? new Date(e.beginn) : new Date()).wiederholung); }
+  return regelMerker.get(k);
 }
 const zeitVon = (d, ganztags) => ganztags ? 'ganztags' : d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 
 // Alle Termin-Vorkommen in einem Zeitraum, Serien aufgefächert
-function terminVorkommen(von, bis) {
+// ungefiltert = true: ohne Bereichs-Filter und Suche (für die Erinnerungen auf dem Server)
+function terminVorkommen(von, bis, ungefiltert = false) {
   const liste = [];
-  for (const e of gefiltert('termin')) {
+  const quelle = ungefiltert ? [...zst.eintraege.values()].filter((e) => e.typ === 'termin') : gefiltert('termin');
+  for (const e of quelle) {
     if (!e.beginn) continue;
     for (const wann of vorkommen(e.beginn, regel(e), von, bis)) liste.push({ e, wann });
   }
@@ -226,13 +298,17 @@ function gefiltert(typ) {
 
 /* ================= Darstellung ================= */
 
-const ANSICHTEN = { heute: ['Kommando', I.heute], plan: ['Wochenplan', I.plan], training: ['Training', I.training], bericht: ['Berichtsheft', I.bericht], galaxie: ['Galaxie', I.galaxie], idee: ['Ideen', I.idee], aufgabe: ['Aufgaben', I.aufgabe], termin: ['Termine', I.termin], notiz: ['Notizen', I.notiz], alle: ['Alles', I.alle] };
+const ANSICHTEN = { heute: ['Heute', I.heute], plan: ['Wochenplan', I.plan], training: ['Training', I.training], bericht: ['Berichtsheft', I.bericht], galaxie: ['Galaxie', I.galaxie], idee: ['Ideen', I.idee], aufgabe: ['Aufgaben', I.aufgabe], termin: ['Termine', I.termin], notiz: ['Notizen', I.notiz], alle: ['Alles', I.alle] };
+// Am Handy nur fünf Tabs; alles andere steht hinter "Mehr"
+const TABS = ['heute', 'plan', 'aufgabe', 'idee'];
+const MEHR = ['termin', 'notiz', 'alle', 'training', 'bericht', 'galaxie'];
 
 function zeichnen() {
   const zahl = (t) => [...zst.eintraege.values()].filter((e) => e.typ === t && e.status !== 'erledigt' && e.status !== 'archiv').length;
   $('#navi').innerHTML = Object.entries(ANSICHTEN).map(([k, [n, ic]]) => `<button data-ansicht="${k}" class="${k === zst.ansicht ? 'an' : ''}">${ic}${n}${TYPEN[k] ? `<span class="zahl">${zahl(k) || ''}</span>` : ''}</button>`).join('')
     + '<div class="titel">Bereiche</div>' + Object.entries(BEREICHE).map(([k, b]) => `<button data-bereich="${k}" class="${zst.bereich === k ? 'an' : ''}"><span class="punkt" style="background:${b.farbe}"></span>${b.name}</button>`).join('');
-  $('#tabs').innerHTML = ['heute', 'plan', 'training', 'bericht', 'galaxie', 'idee', 'aufgabe'].map((k) => `<button data-ansicht="${k}" class="${k === zst.ansicht ? 'an' : ''}">${ANSICHTEN[k][1]}${{ bericht: 'Bericht', plan: 'Plan' }[k] || ANSICHTEN[k][0]}</button>`).join('');
+  $('#tabs').innerHTML = TABS.map((k) => `<button data-ansicht="${k}" class="${k === zst.ansicht ? 'an' : ''}">${ANSICHTEN[k][1]}${ANSICHTEN[k][0]}</button>`).join('')
+    + `<button data-mehr class="${TABS.includes(zst.ansicht) ? '' : 'an'}">${I.mehr}Mehr</button>`;
   $('#titel').textContent = ANSICHTEN[zst.ansicht][0];
   $('#art-wahl').innerHTML = Object.entries(TYPEN).map(([k, n]) => `<button data-typ="${k}" class="${k === zst.neuTyp ? 'an' : ''}">${I[k]}${n}</button>`).join('');
   $('#neu-text').placeholder = { idee: 'Neue Idee …', aufgabe: 'Neue Aufgabe …', termin: 'Neuer Termin …', notiz: 'Neue Notiz …' }[zst.neuTyp];
@@ -256,13 +332,13 @@ function zeichnen() {
 
 /* ================= Ideen-Galaxie ================= */
 
-let gx = null;
+let gx = null, gxSig = '';
 const gxCanvas = document.createElement('canvas');
 function galaxieFeld(gross = false) {
   return `<div class="panel galaxie-feld" id="galaxie-platz">
     <div class="galaxie-kopf"><span>Ideen-Galaxie</span><small id="gx-statistik"></small></div>
     <div class="legende">${Object.values(BEREICHE).map((b) => `<span><i style="background:${b.hex};box-shadow:0 0 6px ${b.hex}"></i>${b.name}</span>`).join('')}</div>
-    <div class="galaxie-fuss"><small>${gross ? 'Ziehen dreht · Rad / zwei Finger zoomen · Stern antippen öffnet' : 'Ziehen dreht · Stern antippen öffnet'}</small><b>${zst.uid ? 'ONLINE' : 'OFFLINE'}</b></div></div>`;
+    <div class="galaxie-fuss"><small>${gross ? 'Ziehen dreht · Rad / zwei Finger zoomen · Stern antippen öffnet' : 'Ziehen dreht · Stern antippen öffnet'}</small><b>${zst.uid && navigator.onLine ? 'ONLINE' : 'OFFLINE'}</b></div></div>`;
 }
 function galaxieEinhaengen() {
   const platz = $('#galaxie-platz');
@@ -273,7 +349,10 @@ function galaxieEinhaengen() {
     namen: Object.fromEntries(Object.entries(BEREICHE).map(([k, b]) => [k, b.name])),
     beiKlick: (e) => details(e.id),
   });
-  gx.setzen(gefiltert().filter((e) => e.status !== 'archiv'));
+  // Nur neu aufbauen, wenn sich wirklich etwas an den Sternen geändert hat (der Aufbau ist aufwendig)
+  const sterne = gefiltert().filter((e) => e.status !== 'archiv');
+  const sig = sterne.map((e) => `${e.id}:${e.geaendert}:${e.bereich}:${e.status}:${e.typ}`).join('|');
+  if (sig !== gxSig) { gxSig = sig; gx.setzen(sterne); }
   const st = gx.statistik;
   $('#gx-statistik').textContent = `${st.sterne} Sterne · ${st.verbindungen} Verbindungen`;
 }
@@ -299,6 +378,55 @@ function terminZeile(e, wann) {
 const liste = (zeilen, leer) => zeilen.length ? `<div class="liste">${zeilen.join('')}</div>` : `<div class="leer">${leer}</div>`;
 const abschnitt = (t, unter = '') => `<div class="abschnitt"><h2>${t}</h2><small>${unter}</small></div>`;
 
+/* ================= Lernplan aus Klausurterminen ================= */
+
+const lernaufgaben = (pruefId) => [...zst.eintraege.values()].filter((x) => x.typ === 'aufgabe' && x.klausur === pruefId);
+
+// Klausur auf anderen Tag gelegt: offene Lernaufgaben ziehen mit (wird von speichern() aufgerufen)
+function klausurFolgen(alt, e) {
+  if (!alt || e.typ !== 'termin' || !istPruefung(e.titel) || !e.beginn || !alt.beginn) return [];
+  const neu = new Date(e.beginn);
+  if (tageBis(neu, new Date(alt.beginn)) === 0) return [];
+  return verschobeneLernaufgaben(lernaufgaben(e.id), neu, new Date());
+}
+
+async function lernplanAnlegen(pruefId) {
+  const ex = zst.eintraege.get(pruefId);
+  if (!ex?.beginn) return hinweis('Der Termin braucht erst ein Datum.');
+  if (!zst.uid) return hinweis('Bitte zuerst anmelden (gleiches Konto wie Heft).');
+  const neu = neueLernaufgaben(ex, new Set(zst.eintraege.keys()), new Date());
+  if (!neu.length) return hinweis(lernaufgaben(pruefId).length ? 'Für diese Klausur gibt es schon einen Lernplan.' : 'Die Klausur ist schon vorbei – kein Lernplan nötig.', 3500);
+  await sichern(neu);
+  hinweis(`Lernplan angelegt · ${neu.length} Lernaufgaben bis zur Klausur`, 3500);
+}
+
+// Karte auf "Heute": kommende Klausuren mit Fortschritt oder Knopf "Lernplan anlegen"
+function klausurKarten() {
+  const heute = heuteStart();
+  return [...zst.eintraege.values()]
+    .filter((e) => e.typ === 'termin' && !e.klausur && istPruefung(e.titel) && e.beginn && tageBis(new Date(e.beginn), heute) >= 0)
+    .sort((a, b) => new Date(a.beginn) - new Date(b.beginn)).slice(0, 4)
+    .map((e) => {
+      const n = tageBis(new Date(e.beginn), heute), aufg = lernaufgaben(e.id), fertig = aufg.filter((x) => x.status === 'erledigt').length;
+      const wann = n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`;
+      const unten = aufg.length
+        ? `<div class="klausur-balken"><i style="width:${Math.round((fertig / aufg.length) * 100)}%"></i></div><small>${fertig} von ${aufg.length} Lernaufgaben erledigt</small>`
+        : `<button class="btn haupt" data-lernplan="${e.id}">Lernplan anlegen</button>`;
+      return `<div class="panel klausur" data-id="${e.id}"><div class="klausur-kopf"><b>Klausur: ${esc(klausurFach(e.titel))} ${wann}</b><small>${tagText(e.beginn)}</small></div>${unten}</div>`;
+    }).join('');
+}
+
+// ✓ auf einer Aufgabe: Serien rücken zum nächsten Termin vor, sonst wird erledigt/wieder geöffnet. Gibt die Meldung zurück.
+function abhakenWirkung(e) {
+  const r = regel(e);
+  if (r && e.status !== 'erledigt' && e.faellig) {
+    const naechste = vorkommen(e.faellig, r, new Date(Math.max(Date.now(), new Date(e.faellig).getTime() + 60000)), new Date(Date.now() + 800 * 864e5), 1)[0];
+    if (naechste) { e.faellig = naechste.toISOString(); return `Erledigt ✓ · nächstes Mal ${tagText(e.faellig)}`; }
+  }
+  e.status = e.status === 'erledigt' ? 'offen' : 'erledigt';
+  return e.status === 'erledigt' ? 'Erledigt ✓' : null;
+}
+
 function heuteAnsicht() {
   const aufgaben = gefiltert('aufgabe').filter((e) => e.status !== 'erledigt' && (ueberfaellig(e) || istHeute(e.faellig) || (!e.faellig && e.prioritaet >= 3)))
     .sort((a, b) => (a.faellig || '9').localeCompare(b.faellig || '9'));
@@ -307,7 +435,7 @@ function heuteAnsicht() {
   const panel = (t, unter, inhalt) => `<div class="panel"><div class="panel-titel"><span>${t}</span><small>${unter}</small></div>${inhalt}</div>`;
   return `<div class="kommando">
     <div class="spalte">
-      ${berichtHinweis()}${heutePanel()}
+      ${berichtHinweis()}${klausurKarten()}${heutePanel()}
       ${panel('Termine', 'heute & morgen', termine.length ? `<div class="liste">${termine.map((v) => terminZeile(v.e, v.wann)).join('')}</div>` : '<div class="leer">Keine Termine. Sag: „Phoenix, trag mir … ein“.</div>')}
       ${panel('Zu erledigen', aufgaben.length ? aufgaben.length + ' offen' : 'alles klar', aufgaben.length ? `<div class="liste">${aufgaben.map(aufgabeZeile).join('')}</div>` : '<div class="leer">Nichts fällig.</div>')}
     </div>
@@ -379,7 +507,9 @@ const lokal = (iso) => { if (!iso) return ''; const d = new Date(iso); const p =
 
 function details(id) {
   const e = structuredClone(zst.eintraege.get(id)); if (!e) return;
+  const e0 = structuredClone(e); // Stand beim Öffnen: gespeichert werden nur die Felder, die du wirklich änderst
   const box = $('#blatt-box');
+  const lernAufg = e.typ === 'termin' && istPruefung(e.titel) ? lernaufgaben(e.id) : null;
   box.innerHTML = `<div class="blatt-kopf"><button data-a="zu">Schließen</button><b>${TYPEN[e.typ]}</b><button data-a="sichern">Fertig</button></div>
     <label class="feld">Titel<input id="d-titel" value="${esc(e.titel)}"></label>
     <label class="feld">Text<textarea id="d-text">${esc(e.text || '')}</textarea></label>
@@ -396,6 +526,7 @@ function details(id) {
     <label class="feld">Stichworte (mit Komma)<input id="d-tags" value="${esc((e.stichworte || []).join(', '))}"></label>
     <div class="knoepfe">
       ${e.typ === 'aufgabe' ? `<button class="btn haupt" data-a="erledigt">${e.status === 'erledigt' ? 'Wieder öffnen' : 'Erledigt'}</button>` : ''}
+      ${lernAufg ? (lernAufg.length ? `<span class="meta" style="margin:0">Lernplan: ${lernAufg.filter((x) => x.status === 'erledigt').length} von ${lernAufg.length} erledigt</span>` : '<button class="btn haupt" data-a="lernplan">Lernplan anlegen</button>') : ''}
       ${e.typ === 'idee' ? `<button class="btn" data-a="archiv">${e.status === 'archiv' ? 'Aus Archiv holen' : 'Archivieren'}</button><button class="btn" data-a="zuAufgabe">Als Aufgabe</button>` : ''}
       <button class="btn gefahr" data-a="loeschen">Löschen</button>
     </div>
@@ -409,39 +540,72 @@ function details(id) {
     if ($('#d-prio')) e.prioritaet = +$('#d-prio').value;
     if ($('#d-faellig')) e.faellig = $('#d-faellig').value ? new Date($('#d-faellig').value).toISOString() : null;
     if ($('#d-beginn')) e.beginn = $('#d-beginn').value ? new Date($('#d-beginn').value).toISOString() : null;
-    if ($('#d-ort')) e.ort = $('#d-ort').value;
-    if ($('#d-wdh')) { const w = $('#d-wdh').value.trim(); e.wiederholung = w ? (zeitErkennen(w, new Date(e.beginn || e.faellig || Date.now())).wiederholung || e.wiederholung) : null; }
+    if ($('#d-ort') && $('#d-ort').value !== $('#d-ort').defaultValue) e.ort = $('#d-ort').value;
+    if ($('#d-wdh') && $('#d-wdh').value !== $('#d-wdh').defaultValue) { const w = $('#d-wdh').value.trim(); e.wiederholung = w ? (zeitErkennen(w, new Date(e.beginn || e.faellig || Date.now())).wiederholung || e.wiederholung) : null; }
+  };
+  // Hat sich im Formular etwas geändert? (fürs Nachfragen beim Schließen)
+  const feldStand = () => JSON.stringify([$('#d-titel').value, $('#d-text').value, bereich, $('#d-typ').value, $('#d-tags').value, $('#d-prio')?.value, $('#d-faellig')?.value, $('#d-beginn')?.value, $('#d-ort')?.value, $('#d-wdh')?.value]);
+  const anfang = feldStand();
+  zst.detailsDirty = () => !!$('#d-titel') && feldStand() !== anfang;
+  // Nur geänderte Felder in den aktuellen Stand übernehmen (Phoenix/PC könnten inzwischen etwas anderes geändert haben)
+  const speichereDetails = async () => {
+    const jetzt = zst.eintraege.get(e.id);
+    if (!jetzt) return speichern(e);
+    const neu = structuredClone(jetzt); let geaendert = false;
+    for (const k of new Set([...Object.keys(e), ...Object.keys(e0)])) {
+      if (k === 'geaendert' || JSON.stringify(e[k]) === JSON.stringify(e0[k])) continue;
+      geaendert = true;
+      if (e[k] === undefined) delete neu[k]; else neu[k] = e[k];
+    }
+    if (geaendert) await speichern(neu);
   };
   box.onclick = async (ev) => {
     const a = ev.target.closest('[data-a]')?.dataset.a; if (!a) return;
-    if (a === 'zu') return ($('#blatt').hidden = true);
+    if (a === 'zu') { if (zst.detailsDirty() && !confirm('Änderungen verwerfen?')) return; zst.detailsDirty = null; return ($('#blatt').hidden = true); }
     uebernehmen();
-    if (a === 'erledigt') e.status = e.status === 'erledigt' ? 'offen' : 'erledigt';
+    let meldung = null;
+    if (a === 'erledigt') meldung = abhakenWirkung(e); // Serien rücken vor, genau wie der ✓-Kreis
     if (a === 'archiv') e.status = e.status === 'archiv' ? 'offen' : 'archiv';
     if (a === 'zuAufgabe') { e.typ = 'aufgabe'; e.status = 'offen'; }
-    if (a === 'loeschen') { if (!confirm(`„${e.titel}“ löschen?`)) return; $('#blatt').hidden = true; return loeschen(e.id); }
+    if (a === 'loeschen') { if (!confirm(`„${e.titel}“ löschen?`)) return; zst.detailsDirty = null; $('#blatt').hidden = true; return loeschen(e.id); }
+    zst.detailsDirty = null;
     $('#blatt').hidden = true;
-    await speichern(e);
+    await speichereDetails();
+    if (a === 'lernplan') await lernplanAnlegen(e.id);
+    else if (meldung) hinweis(meldung);
   };
 }
-$('.blatt-hinter').onclick = () => ($('#blatt').hidden = true);
+$('.blatt-hinter').onclick = () => {
+  if (zst.detailsDirty?.() && !confirm('Änderungen verwerfen?')) return;
+  zst.detailsDirty = null; $('#blatt').hidden = true;
+};
 
 /* ================= Eingaben ================= */
 
 // Was gerade im Text erkannt wird (live beim Tippen)
-let erkannt = null, datumManuell = false;
+let erkannt = null, datumManuell = false, keineZeit = false;
 function erkennungZeigen() {
   const text = $('#neu-text').value.trim();
-  erkannt = text ? zeitErkennen(text) : null;
+  if (!text) keineZeit = false;
+  const roh = text ? zeitErkennen(text) : null;
   const box = $('#erkannt');
-  if (!erkannt || (!erkannt.datum && !erkannt.wiederholung)) { box.hidden = true; if (!datumManuell) $('#neu-datum').value = ''; return; }
+  if (!roh || (!roh.datum && !roh.wiederholung)) { erkannt = null; box.hidden = true; if (!datumManuell) $('#neu-datum').value = ''; return; }
+  // "Nicht als Termin": der Text bleibt genau so, wie er getippt wurde
+  if (keineZeit) {
+    erkannt = null;
+    box.innerHTML = '<button class="chip-nicht" data-zeit-wieder>↺ Zeit wieder erkennen</button>'; box.hidden = false;
+    if (!datumManuell) $('#neu-datum').value = '';
+    return;
+  }
+  erkannt = roh;
   const typ = zielTyp();
   if (!datumManuell && erkannt.datum) $('#neu-datum').value = lokal(erkannt.datum.toISOString());
   const d = erkannt.datum;
   box.innerHTML = `<span class="erkannt-ic">${I.termin}</span>`
     + (d ? `<b>${d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' })}${erkannt.mitZeit ? ', ' + zeitVon(d) : ''}</b>` : '')
     + (erkannt.wiederholung ? `<span class="serie">↻ ${esc(wiederholungText(erkannt.wiederholung, d?.toISOString()))}</span>` : '')
-    + `<span class="als">→ ${TYPEN[typ]}${erkannt.rest ? ` „${esc(erkannt.rest.slice(0, 40))}“` : ''}</span>`;
+    + `<span class="als">→ ${TYPEN[typ]}${erkannt.rest ? ` „${esc(erkannt.rest.slice(0, 40))}“` : ''}</span>`
+    + '<button class="chip-nicht" data-nicht-termin>Nicht als Termin</button>';
   box.hidden = false;
 }
 // Idee/Notiz mit Uhrzeit oder Serie wird automatisch ein Termin
@@ -468,6 +632,8 @@ async function hinzufuegen() {
   if (typ === 'termin' && erkannt && erkannt.datum && !erkannt.mitZeit && !datumManuell) e.ganztags = true;
   $('#neu-text').value = ''; $('#neu-datum').value = ''; datumManuell = false; erkennungZeigen();
   await speichern(e);
+  if (e.typ === 'termin' && e.beginn && istPruefung(e.titel) && tageBis(new Date(e.beginn), heuteStart()) >= 0)
+    return hinweis(`Klausur eingetragen · ${tagText(e.beginn)}`, 9000, { text: 'Lernplan anlegen', fn: () => lernplanAnlegen(e.id) });
   hinweis(`${TYPEN[e.typ]} gespeichert · ${BEREICHE[e.bereich].name}${e.wiederholung ? ' · ↻ ' + wiederholungText(e.wiederholung, e.beginn || e.faellig) : ''}`);
 }
 $('#hinzu').onclick = hinzufuegen;
@@ -475,7 +641,7 @@ wochenplanEinrichten({ zst, speichern, hinweis, $, esc, zeichnen });
 berichtEinrichten({ zst, speichern, hinweis, $, esc, zeichnen });
 mitteilungenEinrichten({
   zst, speichern, hinweis, $, esc, client: () => client,
-  terminListe: (von, bis) => terminVorkommen(von, bis).map(({ e, wann }) => ({ e, wann, ganztags: !!e.ganztags || (e.beginn || '').length <= 10 })),
+  terminListe: (von, bis) => terminVorkommen(von, bis, true).map(({ e, wann }) => ({ e, wann, ganztags: !!e.ganztags || (e.beginn || '').length <= 10 })),
   aufgabenListe: (von, bis) => [...zst.eintraege.values()].filter((e) => e.typ === 'aufgabe' && e.status !== 'erledigt' && e.faellig)
     .flatMap((e) => vorkommen(e.faellig, regel(e), von, bis).map((wann) => ({ e, wann, nurTag: e.faellig.length <= 10 || (wann.getHours() === 0 && wann.getMinutes() === 0) }))),
   planListe: (n) => planTage(n),
@@ -493,23 +659,43 @@ $('#mikro-einst').onclick = async () => {
 
 document.addEventListener('click', async (ev) => {
   if (zst.ansicht === 'heute' && ev.target.closest('[data-check]')) return wochenCheck();
+  if (ev.target.closest('[data-nicht-termin]')) { keineZeit = true; return erkennungZeigen(); }
+  if (ev.target.closest('[data-zeit-wieder]')) { keineZeit = false; return erkennungZeigen(); }
+  const lp = ev.target.closest('[data-lernplan]'); if (lp) return lernplanAnlegen(lp.dataset.lernplan);
+  if (ev.target.closest('[data-mehr]')) return mehrOeffnen();
+  if (ev.target.closest('[data-konto]')) { $('#blatt').hidden = true; return kontoKlick(); }
   if (ev.target.closest('[data-planlink]')) { zst.ansicht = 'plan'; localStorage.setItem('org.ansicht', 'plan'); zeichnen(); scrollTo(0, 0); return; }
-  const an = ev.target.closest('[data-ansicht]'); if (an) { zst.ansicht = an.dataset.ansicht; localStorage.setItem('org.ansicht', zst.ansicht); if (TYPEN[zst.ansicht]) zst.neuTyp = zst.ansicht; zeichnen(); scrollTo(0, 0); return; }
-  const be = ev.target.closest('#filter [data-bereich], #navi [data-bereich]'); if (be) { zst.bereich = zst.bereich === be.dataset.bereich ? 'alle' : be.dataset.bereich; zeichnen(); return; }
+  const an = ev.target.closest('[data-ansicht]'); if (an) { zst.ansicht = an.dataset.ansicht; localStorage.setItem('org.ansicht', zst.ansicht); if (TYPEN[zst.ansicht]) zst.neuTyp = zst.ansicht; if (an.closest('.mehr')) $('#blatt').hidden = true; zeichnen(); scrollTo(0, 0); return; }
+  const be = ev.target.closest('#filter [data-bereich], #navi [data-bereich], .mehr [data-bereich]'); if (be) { zst.bereich = zst.bereich === be.dataset.bereich ? 'alle' : be.dataset.bereich; zeichnen(); if (be.closest('.mehr')) mehrOeffnen(); return; }
   const ty = ev.target.closest('[data-typ]'); if (ty) { zst.neuTyp = ty.dataset.typ; zeichnen(); $('#neu-text').focus(); return; }
   const ha = ev.target.closest('[data-haken]');
   if (ha) {
-    const e = structuredClone(zst.eintraege.get(ha.dataset.haken)), r = regel(e);
-    // Wiederkehrende Aufgabe: rückt zum nächsten Termin vor, statt zu verschwinden
-    if (r && e.status !== 'erledigt' && e.faellig) {
-      const naechste = vorkommen(e.faellig, r, new Date(Math.max(Date.now(), new Date(e.faellig).getTime() + 60000)), new Date(Date.now() + 800 * 864e5), 1)[0];
-      if (naechste) { e.faellig = naechste.toISOString(); await speichern(e); hinweis(`Erledigt ✓ · nächstes Mal ${tagText(e.faellig)}`); return; }
-    }
-    e.status = e.status === 'erledigt' ? 'offen' : 'erledigt'; await speichern(e); if (e.status === 'erledigt') hinweis('Erledigt ✓'); return;
+    const e = structuredClone(zst.eintraege.get(ha.dataset.haken));
+    const meldung = abhakenWirkung(e); // Serien rücken zum nächsten Termin vor, statt zu verschwinden
+    await speichern(e); if (meldung) hinweis(meldung); return;
   }
   const k = ev.target.closest('#inhalt [data-id]'); if (k) details(k.dataset.id);
 });
-$('#suche').oninput = (e) => { zst.suche = e.target.value; zeichnen(); };
+// Suche: erst kurz nach dem letzten Tastendruck neu zeichnen
+let sucheTimer = 0;
+$('#suche').oninput = (e) => { zst.suche = e.target.value; clearTimeout(sucheTimer); sucheTimer = setTimeout(zeichnen, 180); };
+
+/* ================= Mehr (Handy) ================= */
+
+function mehrOeffnen() {
+  const box = $('#blatt-box');
+  box.innerHTML = `<div class="blatt-kopf"><button data-a="zu">Schließen</button><b>Mehr</b><span></span></div>
+    <div class="mehr">
+      ${MEHR.map((k) => `<button class="mehr-eintrag ${k === zst.ansicht ? 'an' : ''}" data-ansicht="${k}">${ANSICHTEN[k][1]}${ANSICHTEN[k][0]}</button>`).join('')}
+      <div class="feld" style="margin-top:18px">Bereiche</div>
+      <div class="filter"><button data-bereich="alle" class="${zst.bereich === 'alle' ? 'an' : ''}">Alle</button>${Object.entries(BEREICHE).map(([k, b]) => `<button data-bereich="${k}" class="${zst.bereich === k ? 'an' : ''}"><i style="background:${b.farbe}"></i>${b.name}</button>`).join('')}</div>
+      <div class="feld" style="margin-top:18px">Konto</div>
+      <button class="mehr-eintrag" data-konto><i class="konto-punkt ${zst.uid ? '' : 'aus'}"></i>${zst.uid ? `${esc(zst.email)} · Abmelden` : 'Nicht angemeldet'}</button>
+    </div>`;
+  box.onclick = (ev) => { if (ev.target.closest('[data-a="zu"]')) $('#blatt').hidden = true; };
+  box.onchange = null;
+  $('#blatt').hidden = false;
+}
 
 /* ================= Anmeldung (gleiches Konto wie Heft) ================= */
 
@@ -526,10 +712,11 @@ function anmeldenVerdrahten() {
     if (error) { $('#a-fehler').textContent = /invalid/i.test(error.message) ? 'E-Mail oder Passwort stimmt nicht.' : error.message; $('#a-fehler').hidden = false; }
   };
 }
-$('#konto').onclick = async () => {
+async function kontoKlick() {
   if (!zst.uid) { zst.eintraege.clear(); return zeichnen(); }
   if (confirm('Abmelden? Deine Einträge bleiben in der Cloud.')) { await client.auth.signOut(); zst.eintraege.clear(); localStorage.removeItem('org.cache'); zeichnen(); }
-};
+}
+$('#konto').onclick = kontoKlick;
 
 /* ================= Start ================= */
 

@@ -156,12 +156,12 @@ async function eintragen() {
   await A.speichern(e);
 }
 
-async function punktAendern(schluessel, wie) {
+async function punktAendern(schluessel, wie, still = false) {
   const [t, pid] = schluessel.split('|');
   const e = tagKopie(ausIso(t)), i = e.punkte.findIndex((p) => p.id === pid);
   if (i < 0) return;
   wie(e.punkte, i);
-  await A.speichern(e);
+  await A.speichern(e, still ? { still: true } : undefined); // still = ohne Neuzeichnen (Tastatur bleibt offen)
 }
 
 export function berichtVerdrahten(ziel) {
@@ -180,11 +180,11 @@ export function berichtVerdrahten(ziel) {
     if (t.dataset.status) { const e = tagKopie(ausIso(t.dataset.status)); e.status = t.value; return A.speichern(e); }
     if (t.dataset.text) {
       const neu = t.value.trim();
-      return punktAendern(t.dataset.text, (l, i) => { if (neu) l[i].text = neu; else l.splice(i, 1); });
+      return punktAendern(t.dataset.text, (l, i) => { if (neu) l[i].text = neu; else l.splice(i, 1); }, !!neu);
     }
     if (t.dataset.std) {
       const n = parseFloat(t.value.replace(',', '.'));
-      return punktAendern(t.dataset.std, (l, i) => { l[i].stunden = Number.isFinite(n) && n >= 0 ? n : null; });
+      return punktAendern(t.dataset.std, (l, i) => { l[i].stunden = Number.isFinite(n) && n >= 0 ? n : null; }, true);
     }
   };
 
