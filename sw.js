@@ -1,5 +1,5 @@
 // Hält die App offline bereit. Erst Netz (neueste Version, höchstens 3 s warten), sonst aus dem Speicher.
-const CACHE = 'organizer-v13';
+const CACHE = 'organizer-v14';
 const HUELLE = ['./', 'index.html', 'style.css', 'app.js', 'galaxie.js', 'diktat.js', 'wochenplan.js', 'berichtsheft.js', 'mitteilungen.js', 'zeitparser.js', 'lernplan.js', 'config.js', 'manifest.webmanifest',
   'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'vendor/supabase.min.js', 'vendor/pdf-lib.min.js'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(HUELLE)).then(() => self.skipWaiting())); });
