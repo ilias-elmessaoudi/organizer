@@ -9,6 +9,7 @@
 //   plan-cache          die nächsten 14 Tage fertig ausgerechnet – daraus liest Phoenix
 
 import { PRUEFUNG } from './lernplan.js';
+import { nachruecken, berichtText } from './nachruecken.js';
 
 let A; // { zst, speichern, hinweis, $, esc, zeichnen }
 export function wochenplanEinrichten(api) { A = api; }
@@ -93,6 +94,8 @@ function eintrag(id, unterart, standard = {}) {
   return structuredClone(holen(id)) || { id, typ: 'plan', unterart, titel: 'Plan', bereich: 'privat', erstellt: Date.now(), ...standard };
 }
 const vorlage = () => holen('plan-vorlage') || { wochen: {}, standard: 'arbeit', anpassung: {} };
+// Einstellung „Nachrücken“ (Standard an) – liegt in plan-vorlage, damit Phoenix sie auch kennt
+export const nachrueckenAn = () => vorlage().nachruecken !== false;
 export const wochenArt = (montag) => vorlage().wochen?.[iso(montag)] || (BLOCKUNTERRICHT.has(iso(montag)) ? 'schule' : vorlage().standard || 'arbeit');
 
 // Was für ein Tag ist das? (schule | arbeit | frei | wochenende) + Grund
@@ -223,10 +226,20 @@ function pruefungen() {
   return [...A.zst.eintraege.values()].filter((e) => (e.typ === 'termin' || e.typ === 'aufgabe') && !e.klausur && e.status !== 'erledigt' && PRUEFUNG.test(e.titel || '') && (e.beginn || e.faellig));
 }
 
+// Eine Tagesänderung gilt nur für die Tagesart, für die sie gemacht wurde: Wird die Woche danach zu Urlaub
+// (oder wieder zu Arbeit), gilt wieder der passende Tagesplan (Regel 4 vom 21.11.2026).
+function tagBloecke(tag, d) {
+  if (!tag?.bloecke) return null;
+  const art = tagArt(d).art;
+  if (tag.art) return tag.art === art ? tag.bloecke : null;
+  // ältere Einträge ohne Art: Arbeits-/Schulblöcke an einem freien Tag stammen von vorher
+  return art === 'frei' && tag.bloecke.some((x) => x.kat === 'arbeit' || x.kat === 'schule') ? null : tag.bloecke;
+}
+
 // Plan eines Tages: Tagesänderung > dauerhafte Änderung > Standard; dazu Lernblöcke
 export function tagPlan(d) {
   const tag = holen('plan-tag-' + iso(d));
-  let bloecke = tag?.bloecke || vorlage().anpassung?.[anpassungsSchluessel(d)] || standardTag(d);
+  let bloecke = tagBloecke(tag, d) || vorlage().anpassung?.[anpassungsSchluessel(d)] || standardTag(d);
   bloecke = structuredClone(bloecke);
   for (const p of pruefungen()) {
     const am = new Date(p.beginn || p.faellig); am.setHours(0, 0, 0, 0);
@@ -241,35 +254,7 @@ export function tagPlan(d) {
 }
 
 // Einen Block in die erste passende flexible Lücke schieben (die Lücke wird kürzer)
-// Zeit eines Blocks geändert → der Rest des Tages passt sich an (Wunsch Ilias 15.11.2026).
-// Blöcke direkt danach rücken in Kette mit: später = was überlappt, wird nach hinten geschoben (eine Lücke fängt das auf);
-// früher = was direkt anschloss, rückt nach vorn (bis zur nächsten Lücke). Feste Blöcke bleiben stehen,
-// davor wird gekürzt; was unter 10 Minuten fällt oder nach Mitternacht läge, fällt weg (Titel in [weg]). Gibt die Zahl der verschobenen Blöcke zurück.
-export function folgendeAnpassen(liste, neu, altBis, weg = []) {
-  const delta = neu.bis - altBis;
-  if (!delta) return 0;
-  const folgende = liste.filter((y) => y !== neu && y.von >= altBis - 1).sort((a, b) => a.von - b.von);
-  let ende = neu.bis, altEnde = altBis, n = 0;
-  const bewegt = [];
-  for (const y of folgende) {
-    if (y.fest) {
-      // Vor einem festen Block kürzen, was jetzt hineinragt
-      for (let k = bewegt.length - 1; k >= 0 && bewegt[k].bis > y.von; k--) {
-        bewegt[k].bis = y.von;
-        if (bewegt[k].bis - bewegt[k].von < 10) { liste.splice(liste.indexOf(bewegt[k]), 1); weg.push(bewegt[k].titel); n--; }
-      }
-      break;
-    }
-    if (delta > 0 && y.von >= ende) break;
-    if (delta < 0 && y.von - altEnde > 1) break;
-    const dauer = y.bis - y.von;
-    altEnde = y.bis;
-    y.von = ende; y.bis = Math.min(1440, ende + dauer); ende = y.bis; n++;
-    if (y.bis - y.von < 10) { liste.splice(liste.indexOf(y), 1); weg.push(y.titel); n--; } else bewegt.push(y);
-  }
-  return n;
-}
-
+// (Zeit eines Blocks geändert → Rest des Tages rückt nach: siehe nachruecken.js)
 function einschieben(bloecke, neu) {
   const ziele = neu.ziele || VERSCHIEBBAR_IN;
   const ziel = bloecke.filter((x) => ziele.has(x.kat) && !x.fest && x.bis - x.von >= neu.d && (!neu.ab || x.bis - Math.max(x.von, neu.ab) >= neu.d) && (!neu.spaetestens || Math.max(x.von, neu.ab || 0) <= neu.spaetestens))
@@ -372,7 +357,7 @@ function wochenGitter(tage, heute) {
 function tagListe(d) {
   const t = tagArt(d), heute = new Date(); heute.setHours(0, 0, 0, 0);
   const istHeute = +d === +heute, jm = jetztMin();
-  const tag = holen('plan-tag-' + iso(d));
+  const geaendert = !!tagBloecke(holen('plan-tag-' + iso(d)), d);
   const zeilen = tagPlan(d).map((x) => {
     const s = status(d, x.id), jetzt = istHeute && jm >= x.von && jm < x.bis;
     const haken = ABHAKBAR.has(x.kat) ? `<div class="haken-knoepfe"><button data-ok="${x.id}" class="${s === 'ok' ? 'an' : ''}" title="Hat geklappt">✓</button><button data-nein="${x.id}" class="${s === 'nein' ? 'an' : ''}" title="Hat nicht geklappt">✕</button></div>` : '';
@@ -380,9 +365,10 @@ function tagListe(d) {
       <span class="p-zeit">${hm(x.von)}<small>${hm(x.bis)}</small></span><span class="streifen"></span>
       <div class="mitte"><b>${A.esc(x.titel)}</b><small>${KAT[x.kat]?.name || x.kat}${x.fest ? ' · fest' : x.optional ? ' · wenn es sich ergibt' : ' · flexibel'}${s === 'verschoben' ? ' · verschoben' : ''}${x.notiz ? ' · ' + A.esc(x.notiz) : ''}</small></div>${haken}</div>`;
   }).join('');
-  return `<div class="abschnitt"><h2>${WT_LANG[d.getDay()]}, ${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'long' })}</h2><small>${t.grund || (t.art === 'wochenende' ? 'Wochenende' : WOCHENARTEN[t.art])}${tag?.bloecke ? ' · an diesem Tag geändert' : ''}</small></div>
+  const nr = nachrueckenAn();
+  return `<div class="abschnitt"><h2>${WT_LANG[d.getDay()]}, ${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'long' })}</h2><small>${t.grund || (t.art === 'wochenende' ? 'Wochenende' : WOCHENARTEN[t.art])}${geaendert ? ' · an diesem Tag geändert' : ''}</small></div>
     <div class="liste plan-liste">${zeilen}</div>
-    <div class="plan-knoepfe"><button class="btn" data-p="neu">+ Block</button>${tag?.bloecke ? '<button class="btn" data-p="zuruecksetzen">Tag zurücksetzen</button>' : ''}</div>`;
+    <div class="plan-knoepfe"><button class="btn" data-p="neu">+ Block</button>${geaendert ? '<button class="btn" data-p="zuruecksetzen">Tag zurücksetzen</button>' : ''}<button class="btn" data-p="nachruecken" title="${nr ? 'Wird etwas später oder länger, rückt der Rest des Tages nach – tippen zum Ausschalten' : 'Änderungen verschieben den Rest des Tages nicht – tippen zum Einschalten'}">Nachrücken: ${nr ? 'an' : 'aus'}</button></div>`;
 }
 
 export function planVerdrahten(ziel) {
@@ -393,7 +379,13 @@ export function planVerdrahten(ziel) {
     if (el('[data-p="heute"]')) { zst2.tag = null; zst2.woche = null; return A.zeichnen(); }
     if (el('[data-wochenart]')) return wochenartSetzen(zst2.woche, el('[data-wochenart]').dataset.wochenart);
     if (el('[data-p="neu"]')) return blockBearbeiten(zst2.tag, null);
-    if (el('[data-p="zuruecksetzen"]')) { const t = eintrag('plan-tag-' + iso(zst2.tag), 'tag'); delete t.bloecke; t.weg = []; return A.speichern(t); }
+    if (el('[data-p="zuruecksetzen"]')) { const t = eintrag('plan-tag-' + iso(zst2.tag), 'tag'); delete t.bloecke; delete t.art; t.weg = []; return A.speichern(t); }
+    if (el('[data-p="nachruecken"]')) {
+      const v = eintrag('plan-vorlage', 'vorlage', { titel: 'Wochenplan', wochen: {}, standard: 'arbeit', anpassung: {} });
+      v.nachruecken = !nachrueckenAn();
+      await A.speichern(v);
+      return A.hinweis(v.nachruecken ? 'Nachrücken ist an: Wird etwas später oder länger, rückt der Rest des Tages nach.' : 'Nachrücken ist aus: Änderungen verschieben den Rest des Tages nicht mehr.', 4500);
+    }
     if (el('[data-check]')) return wochenCheck(ausIso(el('[data-check]').dataset.check));
     const ok = el('[data-ok]'), nein = el('[data-nein]');
     if (ok) return abhaken(zst2.tag, ok.dataset.ok, 'ok');
@@ -426,7 +418,8 @@ async function abhaken(d, id, wert) {
 // Den Tag als eigene Liste festschreiben (für Änderungen nur an diesem Tag)
 function tagFestschreiben(d) {
   const t = eintrag('plan-tag-' + iso(d), 'tag', { datum: iso(d) });
-  if (!t.bloecke) t.bloecke = tagPlan(d);
+  if (!tagBloecke(t, d)) t.bloecke = tagPlan(d);
+  t.art = tagArt(d).art; // für welche Tagesart die Änderung gilt (siehe tagBloecke)
   return t;
 }
 
@@ -456,10 +449,12 @@ function ersatzVorschlaege(d, block, { andererTag = false } = {}) {
 
 // Nach dem Streichen/Entfernen: fragen, ob der Block an einem anderen Tag nachgeholt werden soll (Wunsch Ilias 15.11.2026)
 const NACHFRAGEN = new Set([...ABHAKBAR].filter((k) => k !== 'schlaf' && k !== 'check'));
-function woandersFragen(d, x) {
-  if (!NACHFRAGEN.has(x.kat)) return;
+// (danach: für die nächste Frage, wenn beim Nachrücken mehrere Blöcke keinen Platz mehr hatten)
+function woandersFragen(d, x, danach = () => {}) {
+  if (!NACHFRAGEN.has(x.kat)) return danach();
   const vorschlaege = ersatzVorschlaege(d, x, { andererTag: true });
-  if (!vorschlaege.length) return A.hinweis(`In den nächsten Tagen ist kein freier Platz für „${x.titel}“.`, 4500);
+  if (!vorschlaege.length) { A.hinweis(`In den nächsten Tagen ist kein freier Platz für „${x.titel}“.`, 4500); return danach(); }
+  const fertig = () => { blattZu(); setTimeout(danach, 280); };
   const box = $blatt();
   box.innerHTML = `<div class="blatt-kopf"><button data-a="zu">Schließen</button><b>Woanders reinmachen?</b><span></span></div>
     <p class="plan-frage"><b>${A.esc(x.titel)}</b><br><small>Willst du das an einem anderen Tag nachholen? Tipp auf einen Platz.</small></p>
@@ -468,16 +463,17 @@ function woandersFragen(d, x) {
   blattAuf();
   box.onclick = async (ev) => {
     const a = ev.target.closest('[data-a]')?.dataset.a, v = ev.target.closest('[data-v]');
-    if (a === 'zu' || a === 'nein') return blattZu();
+    if (a === 'zu' || a === 'nein') return fertig();
     if (!v) return;
     const wahl = vorschlaege[+v.dataset.v];
     const zielTag = tagFestschreiben(wahl.tag);
     einschieben(zielTag.bloecke, { kat: x.kat, titel: `Nachholen: ${x.titel.replace(/^Nachholen: /, '')}`, d: x.bis - x.von, ab: wahl.von, fest: true, einheit: x.einheit });
     await A.speichern(zielTag);
-    blattZu();
     A.hinweis(`Eingeplant: ${WT_LANG[wahl.tag.getDay()]} ${hm(wahl.von)}.`);
+    fertig();
   };
 }
+const woandersFragenReihe = (d, liste) => { const [x, ...rest] = liste; if (x) woandersFragen(d, x, () => woandersFragenReihe(d, rest)); };
 
 function nichtGeklappt(d, id) {
   const x = tagPlan(d).find((y) => y.id === id); if (!x) return;
@@ -534,50 +530,93 @@ function blockBearbeiten(d, id) {
     <div class="zweier"><label class="feld">Von<input id="pb-von" type="time" value="${hm(x.von)}"></label><label class="feld">Bis<input id="pb-bis" type="time" value="${x.bis >= 1440 ? '23:59' : hm(x.bis)}"></label></div>
     <label class="feld">Art<select id="pb-kat">${Object.entries(KAT).map(([k, v]) => `<option value="${k}" ${k === x.kat ? 'selected' : ''}>${v.name}</option>`).join('')}</select></label>
     <label class="feld">Gilt für<select id="pb-umfang"><option value="tag">Nur ${WT_LANG[d.getDay()]}, ${d.toLocaleDateString('de-DE')}</option><option value="immer">Jeden ${WT_LANG[d.getDay()]} (${tagArt(d).art === 'wochenende' ? 'Wochenende' : WOCHENARTEN[tagArt(d).art] + '-Wochen'})</option></select></label>
-    <label class="feld"><span><input type="checkbox" id="pb-fest" ${x.fest ? 'checked' : ''} style="display:inline;width:auto;margin:0 6px 0 0"> Fester Termin (wird nicht für Ersatz verschoben)</span></label>
-    ${id ? `<label class="feld"><span><input type="checkbox" id="pb-folgende" checked style="display:inline;width:auto;margin:0 6px 0 0"> Folgende Blöcke mitverschieben, wenn sich die Zeit ändert</span></label>` : ''}
+    <label class="feld"><span><input type="checkbox" id="pb-fest" ${x.fest ? 'checked' : ''} style="display:inline;width:auto;margin:0 6px 0 0"> Fester Termin (bleibt stehen, wird nicht für Ersatz verschoben)</span></label>
+    <label class="feld"><span><input type="checkbox" id="pb-folgende" ${nachrueckenAn() ? 'checked' : ''} style="display:inline;width:auto;margin:0 6px 0 0"> Rest des Tages rückt nach, wenn es später oder länger wird (feste Blöcke bleiben stehen)</span></label>
     ${x.einheit ? `<p class="meta">Trainingseinheit ${x.einheit} – Übungen im Tab „Training“.</p>` : ''}
     <div class="knoepfe">${id ? '<button class="btn gefahr" data-a="weg">Block entfernen</button>' : ''}</div>`;
   blattAuf();
+  // „Von“ ändern schiebt „Bis“ mit (Dauer bleibt): später angefangen heißt auch später fertig
+  const vonFeld = box.querySelector('#pb-von'), bisFeld = box.querySelector('#pb-bis');
+  let letzteVon = minuten(vonFeld.value);
+  vonFeld.onchange = () => {
+    if (!vonFeld.value) return;
+    const v = minuten(vonFeld.value), b = minuten(bisFeld.value || '00:00');
+    if (bisFeld.value && b > letzteVon) bisFeld.value = b + v - letzteVon >= 1439 ? '23:59' : hm(b + v - letzteVon);
+    letzteVon = v;
+  };
   box.onclick = async (ev) => {
     const a = ev.target.closest('[data-a]')?.dataset.a; if (!a) return;
     if (a === 'zu') return blattZu();
-    const umfang = box.querySelector('#pb-umfang').value;
-    let liste, speicherZiel;
-    if (umfang === 'immer') {
-      speicherZiel = eintrag('plan-vorlage', 'vorlage', { titel: 'Wochenplan', wochen: {}, standard: 'arbeit', anpassung: {} });
-      speicherZiel.anpassung ||= {};
-      const schl = anpassungsSchluessel(d);
-      liste = speicherZiel.anpassung[schl] ||= structuredClone(vorlage().anpassung?.[schl] || standardTag(d));
-    } else { speicherZiel = tagFestschreiben(d); liste = speicherZiel.bloecke; }
+    const umfang = box.querySelector('#pb-umfang').value, schieben = box.querySelector('#pb-folgende').checked;
+    const { speicherZiel, liste } = zielListe(d, umfang);
     const vorher = structuredClone(speicherZiel);
     const i = liste.findIndex((y) => y.id === id);
-    let angepasst = 0; const weggefallen = [];
-    if (a === 'weg') { if (i >= 0) liste.splice(i, 1); else { speicherZiel.weg = [...(speicherZiel.weg || []), id]; } }
-    else {
-      const von = minuten(box.querySelector('#pb-von').value || '00:00');
-      let bis = minuten(box.querySelector('#pb-bis').value || '00:00'); if (bis === 1439) bis = 1440;
+    let bericht = null, luecke = null; // luecke: kürzer/entfernt → „Aufrücken“ anbieten
+    if (a === 'weg') {
+      if (i >= 0) { const [alt] = liste.splice(i, 1); luecke = { alt }; } else speicherZiel.weg = [...(speicherZiel.weg || []), id];
+    } else {
+      const von = minuten(vonFeld.value || '00:00');
+      let bis = minuten(bisFeld.value || '00:00'); if (bis === 1439) bis = 1440;
       if (bis <= von) return A.hinweis('„Bis“ muss nach „Von“ liegen.');
       const neu = { ...(i >= 0 ? liste[i] : { id: neueId() }), von, bis, kat: box.querySelector('#pb-kat').value, titel: box.querySelector('#pb-titel').value.trim() || KAT[box.querySelector('#pb-kat').value].name, fest: box.querySelector('#pb-fest').checked };
-      const altBis = i >= 0 ? liste[i].bis : null;
+      const alt = i >= 0 ? { von: liste[i].von, bis: liste[i].bis } : null;
       if (i >= 0) liste[i] = neu; else liste.push(neu);
-      // Der Rest des Tages rückt mit (abschaltbar), danach noch Überdecktes kürzen
-      if (altBis != null && box.querySelector('#pb-folgende')?.checked) angepasst = folgendeAnpassen(liste, neu, altBis, weggefallen);
-      // Überdeckte flexible Blöcke kürzen
-      for (const y of [...liste]) {
-        if (y === neu || y.fest || !VERSCHIEBBAR_IN.has(y.kat)) continue;
-        if (y.von < neu.bis && y.bis > neu.von) {
-          if (y.von >= neu.von && y.bis <= neu.bis) liste.splice(liste.indexOf(y), 1);
-          else if (y.von < neu.von) y.bis = neu.von; else y.von = neu.bis;
+      if (schieben) {
+        // Rest des Tages rückt nach (nachruecken.js)
+        bericht = nachruecken(liste, neu, alt);
+        if (alt && neu.bis < alt.bis) luecke = { neuId: neu.id, alt };
+      } else {
+        // Nachrücken aus: wie früher nur überdeckte flexible Blöcke kürzen
+        for (const y of [...liste]) {
+          if (y === neu || y.fest || !VERSCHIEBBAR_IN.has(y.kat)) continue;
+          if (y.von < neu.bis && y.bis > neu.von) {
+            if (y.von >= neu.von && y.bis <= neu.bis) liste.splice(liste.indexOf(y), 1);
+            else if (y.von < neu.von) y.bis = neu.von; else y.von = neu.bis;
+          }
         }
       }
     }
     liste.sort((p, q) => p.von - q.von);
     await A.speichern(speicherZiel);
     blattZu();
-    if (angepasst || weggefallen.length) A.hinweis([angepasst ? `${angepasst} ${angepasst === 1 ? 'folgender Block' : 'folgende Blöcke'} mitverschoben` : '', weggefallen.length ? `kein Platz mehr für ${weggefallen.map((t) => `„${t}“`).join(', ')}` : ''].filter(Boolean).join(' · ') + '.', 7000, { text: 'Rückgängig', fn: () => A.speichern(vorher) });
-    else if (a === 'weg' && umfang === 'tag') setTimeout(() => woandersFragen(d, x), 280);
+    const text = bericht ? berichtText(bericht) : '';
+    if (text) A.hinweis(text + '.', 9000, { text: 'Rückgängig', fn: () => A.speichern(vorher) });
+    else if (luecke && schieben && aufrueckenMoeglich(liste, luecke)) A.hinweis('Die Lücke bleibt frei.', 7000, { text: 'Aufrücken', fn: () => aufrueckenNachtraeglich(d, umfang, luecke) });
+    // Was keinen Platz mehr hat oder entfernt wurde: an einem anderen Tag anbieten
+    if (umfang === 'tag') {
+      const nachholen = [...(bericht?.ohnePlatz || []), ...(a === 'weg' ? [x] : [])];
+      if (nachholen.length) setTimeout(() => woandersFragenReihe(d, nachholen), 280);
+    }
   };
+}
+
+// Die Liste, in der eine Änderung landet: nur dieser Tag (plan-tag-…) oder jeder solche Wochentag (plan-vorlage.anpassung)
+function zielListe(d, umfang) {
+  if (umfang === 'immer') {
+    const speicherZiel = eintrag('plan-vorlage', 'vorlage', { titel: 'Wochenplan', wochen: {}, standard: 'arbeit', anpassung: {} });
+    speicherZiel.anpassung ||= {};
+    const schl = anpassungsSchluessel(d);
+    return { speicherZiel, liste: (speicherZiel.anpassung[schl] ||= structuredClone(vorlage().anpassung?.[schl] || standardTag(d))) };
+  }
+  const speicherZiel = tagFestschreiben(d);
+  return { speicherZiel, liste: speicherZiel.bloecke };
+}
+
+// Regel 3: Kürzer oder entfernt → Lücke bleibt; auf Wunsch rückt der Rest bis zum nächsten festen Block auf
+function aufrueckenAnwenden(liste, luecke) {
+  const neu = luecke.neuId ? liste.find((y) => y.id === luecke.neuId) : null;
+  if (luecke.neuId && !neu) return null;
+  return nachruecken(liste, neu, luecke.alt, { aufruecken: true });
+}
+const aufrueckenMoeglich = (liste, luecke) => (aufrueckenAnwenden(structuredClone(liste), luecke)?.verschoben.length || 0) > 0;
+async function aufrueckenNachtraeglich(d, umfang, luecke) {
+  const { speicherZiel, liste } = zielListe(d, umfang);
+  const vorher = structuredClone(speicherZiel);
+  const b = aufrueckenAnwenden(liste, luecke);
+  if (!b?.verschoben.length) return A.hinweis('Da gibt es nichts aufzurücken.');
+  liste.sort((p, q) => p.von - q.von);
+  await A.speichern(speicherZiel);
+  A.hinweis(`${b.verschoben.length} ${b.verschoben.length === 1 ? 'Block ist' : 'Blöcke sind'} aufgerückt.`, 7000, { text: 'Rückgängig', fn: () => A.speichern(vorher) });
 }
 
 /* ================= Wochen-Check ================= */
@@ -812,8 +851,8 @@ export function cacheAktualisieren() {
 // Datums-Hilfen auch fürs Berichtsheft
 export { iso, ausIso, plusTage, montagVon, kw };
 
-// Markierung „jetzt“ jede Minute nachziehen, ohne alles neu zu zeichnen
-setInterval(() => {
+// Markierung „jetzt“ jede Minute nachziehen, ohne alles neu zu zeichnen (nicht in den Prüfungen unter node)
+if (typeof document !== 'undefined') setInterval(() => {
   const jm = jetztMin();
   document.querySelectorAll('.g-jetzt').forEach((g) => (g.style.top = (jm - 360) * 0.62 + 'px'));
 }, 60000);
